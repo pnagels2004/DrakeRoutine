@@ -13,7 +13,9 @@ The path is built in three steps:
        - the programmed speed of the target being approached (as on ABB),
        - centripetal acceleration in the corners: v <= sqrt(a_max * radius),
        - angular speed of the tool,
-       - linear acceleration (forward/backward pass, trapezoidal profile),
+       - linear acceleration and deceleration (forward/backward pass,
+         trapezoidal profile): the target's accel/decel if given, else a_max,
+         and never more than a_max,
      and stopping at fine points and at the end.
   3. Time-sampling into a Drake PiecewisePose.
 
@@ -35,11 +37,26 @@ class Target:
     pose: RigidTransform
     speed: float = 0.25  # [m/s] TCP speed used while moving TO this target
     zone: float = 0.0  # [m] blend radius; 0 = fine point (stop)
+    # [m/s^2] speeding up / slowing down while moving TO this target.
+    # None = use a_max; values above a_max are capped at a_max.
+    accel: float | None = None
+    decel: float | None = None
+
+    def __post_init__(self):
+        for name in ("accel", "decel"):
+            value = getattr(self, name)
+            if value is not None and value <= 0:
+                raise ValueError(f"Target.{name} must be > 0, got {value}")
 
 
 @dataclass
 class Wait:
     duration: float  # [s] hold still at the previous target
+
+
+def _resolve(value, a_max):
+    """Per-target acceleration: a_max when not given, and at most a_max."""
+    return a_max if value is None else min(value, a_max)
 
 
 def _slerp(R0, R1, u):
@@ -88,13 +105,16 @@ class _Motion:
             return P[i] + u * (P[i + 1] - P[i]), _slerp(R[i], R[i + 1], u_rot)
 
         # Densely sample the whole path, keeping for each sample:
-        # position, orientation, speed limit (programmed + corner limit)
-        pts, rots, vlim = [], [], []
+        # position, orientation, speed limit (programmed + corner limit),
+        # and the acceleration / deceleration of the target being approached
+        pts, rots, vlim, acc, dec = [], [], [], [], []
 
-        def add(p, Rm, v):
+        def add(p, Rm, v, target):
             pts.append(p)
             rots.append(Rm)
             vlim.append(v)
+            acc.append(_resolve(target.accel, self.a_max))
+            dec.append(_resolve(target.decel, self.a_max))
 
         for i in range(n - 1):
             v_prog = T[i + 1].speed
@@ -107,7 +127,7 @@ class _Motion:
             for d in np.linspace(d0, d1, m):
                 if pts and np.linalg.norm(on_seg(i, d)[0] - pts[-1]) < 1e-12:
                     continue
-                add(*on_seg(i, d), v_prog)
+                add(*on_seg(i, d), v_prog, T[i + 1])
             # Blend into the next segment
             if i + 1 < n - 1 and r[i + 1] > 1e-9:
                 A, RA = on_seg(i, seg_len[i] - r[i + 1])
@@ -132,12 +152,17 @@ class _Motion:
                     R_out = on_seg(i + 1, r[i + 1] * u**2)[1]
                     Rm = _slerp(R_in, R_out, 3 * u**2 - 2 * u**3)
                     add(
-                        p, Rm, min(max(v_prog, v_next) if u > 0.5 else v_prog, v_corner)
+                        p,
+                        Rm,
+                        min(max(v_prog, v_next) if u > 0.5 else v_prog, v_corner),
+                        T[i + 2] if u > 0.5 else T[i + 1],
                     )
 
         self.pts = np.array(pts)
         self.rots = rots
         self.vlim = np.array(vlim)
+        self.acc = np.array(acc)
+        self.dec = np.array(dec)
         steps = np.linalg.norm(np.diff(self.pts, axis=0), axis=1)
         self.s = np.concatenate([[0.0], np.cumsum(steps)])
 
@@ -162,13 +187,14 @@ class _Motion:
                 v[k + 1] = min(v[k + 1], self.w_max * dsk / dth)
         for k in self.stop_idx:
             v[k] = 0.0
-        # Forward pass (acceleration), backward pass (deceleration)
+        # Forward pass (acceleration), backward pass (deceleration).
+        # Step k -> k+1 uses the limits of sample k+1 (the segment moved through).
         for k in range(N - 1):
             dsk = self.s[k + 1] - self.s[k]
-            v[k + 1] = min(v[k + 1], np.sqrt(v[k] ** 2 + 2 * self.a_max * dsk))
+            v[k + 1] = min(v[k + 1], np.sqrt(v[k] ** 2 + 2 * self.acc[k + 1] * dsk))
         for k in range(N - 2, -1, -1):
             dsk = self.s[k + 1] - self.s[k]
-            v[k] = min(v[k], np.sqrt(v[k + 1] ** 2 + 2 * self.a_max * dsk))
+            v[k] = min(v[k], np.sqrt(v[k + 1] ** 2 + 2 * self.dec[k + 1] * dsk))
         self.v = v
         # Time at each sample (trapezoidal rule on 1/v, v is linear-in-s^2 per step)
         dt = np.diff(self.s) / np.maximum(0.5 * (v[:-1] + v[1:]), 1e-9)
@@ -429,7 +455,9 @@ class CartesianRoutine(LeafSystem):
                 self.VisualizePath(traj, self.meshcat, self.name)
                 # The path is drawn in the reference frame; place it in the world
                 self.meshcat.SetTransform("routine/" + self.name, X_W_ref)
-                state.get_mutable_abstract_state(int(self.plan)).set_value(_Shared(traj))
+                state.get_mutable_abstract_state(int(self.plan)).set_value(
+                    _Shared(traj)
+                )
 
                 state.get_mutable_abstract_state(int(self.state)).set_value(
                     RoutineState.MOVING

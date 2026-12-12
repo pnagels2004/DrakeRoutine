@@ -12,13 +12,15 @@ Institute, or KUKA. It is provided as is, and no support is guaranteed.
 
 ## Concepts
 
-Each `Target` has a pose, a TCP speed and a zone radius:
+Each `Target` has a pose, a TCP speed, a zone radius and optionally its own acceleration and deceleration:
 
 | Field   | Meaning |
 |---------|---------|
 | `pose`  | `RigidTransform` of the tool |
 | `speed` | TCP speed [m/s] used while moving *to* this target (default `0.25`) |
 | `zone`  | Blend radius [m]. `0` = fine point (the robot stops exactly at the pose); `r > 0` = fly-by (the corner is rounded from `r` before to `r` after the pose, without stopping) |
+| `accel` | Optional acceleration [m/s²] while moving *to* this target. Default and cap: `a_max` |
+| `decel` | Optional deceleration [m/s²] while moving *to* this target (e.g. stopping at it). Default and cap: `a_max` |
 
 <img src="docs/target.svg" alt="Fine point vs. fly-by zone" width="560">
 
