@@ -101,7 +101,9 @@ class _Motion:
             d0 = r[i]  # line starts after the previous zone
             d1 = seg_len[i] - r[i + 1]  # and ends where the next zone begins
             # Straight part
-            m = max(2, int(np.ceil((d1 - d0) / self.ds)) + 1)
+            # At least 3 samples: with only the two (stopped) end points a very
+            # short segment would get zero speed and a near-infinite duration
+            m = max(3, int(np.ceil((d1 - d0) / self.ds)) + 1)
             for d in np.linspace(d0, d1, m):
                 if pts and np.linalg.norm(on_seg(i, d)[0] - pts[-1]) < 1e-12:
                     continue
@@ -249,6 +251,20 @@ class ZonePath:
         )
 
 
+class _Shared:
+    """Holds an object that is never modified, so copies can share it.
+
+    Drake copies the whole abstract state on every update event; for a
+    long PiecewisePose that deep copy dominated the run time.
+    """
+
+    def __init__(self, obj):
+        self.obj = obj
+
+    def __deepcopy__(self, memo):
+        return self
+
+
 class RoutineState(Enum):
     IDLE = 0
     PLANNING = 1
@@ -272,12 +288,14 @@ class CartesianRoutine(LeafSystem):
         meshcat: Meshcat,
         name: str = "path",
         moving_reference: bool = False,
+        tolerance: float = 1e-4,
     ):
         super().__init__()
         self.routine = routine
         self.meshcat = meshcat
         self.name = name
         self.moving_reference = moving_reference
+        self.tolerance = tolerance  # max pose-matrix error to count as arrived
         self.a_max = a_max
         self.w_max = w_max
 
@@ -306,7 +324,7 @@ class CartesianRoutine(LeafSystem):
         # Reference frame frozen at planning time (used when moving_reference is False)
         self.offset_state = self.DeclareAbstractState(Value(RigidTransform()))
         self.state = self.DeclareAbstractState(AbstractValue.Make(RoutineState.IDLE))
-        self.plan = self.DeclareAbstractState(AbstractValue.Make(traj))
+        self.plan = self.DeclareAbstractState(AbstractValue.Make(_Shared(traj)))
 
         self.DeclarePeriodicUnrestrictedUpdateEvent(0.004, 0, self.Update)
 
@@ -325,9 +343,11 @@ class CartesianRoutine(LeafSystem):
 
     def OutputRt(self, context, output):
         state = context.get_abstract_state(int(self.state)).get_value()
-        plan = context.get_abstract_state(int(self.plan)).get_value()
+        plan = context.get_abstract_state(int(self.plan)).get_value().obj
 
-        if state == RoutineState.MOVING:
+        # While moving, and after finishing (hold the final pose instead of
+        # chasing the measured pose, which would drift)
+        if state in (RoutineState.MOVING, RoutineState.DONE):
             context_t = context.get_time()
             planned_rt = plan.GetPose(context_t)
             rt = self._reference(context) @ planned_rt
@@ -387,7 +407,7 @@ class CartesianRoutine(LeafSystem):
         start = self.start.Eval(context) if self.start.HasValue(context) else False
         mode = context.get_abstract_state(int(self.state)).get_value()
         current_rt = self.current_rt.Eval(context)
-        plan = context.get_abstract_state(int(self.plan)).get_value()
+        plan = context.get_abstract_state(int(self.plan)).get_value().obj
 
         match mode:
             case RoutineState.IDLE:
@@ -409,7 +429,7 @@ class CartesianRoutine(LeafSystem):
                 self.VisualizePath(traj, self.meshcat, self.name)
                 # The path is drawn in the reference frame; place it in the world
                 self.meshcat.SetTransform("routine/" + self.name, X_W_ref)
-                state.get_mutable_abstract_state(int(self.plan)).set_value(traj)
+                state.get_mutable_abstract_state(int(self.plan)).set_value(_Shared(traj))
 
                 state.get_mutable_abstract_state(int(self.state)).set_value(
                     RoutineState.MOVING
@@ -420,7 +440,7 @@ class CartesianRoutine(LeafSystem):
                 end_frame = self._reference(context) @ plan.GetPose(plan.end_time())
 
                 if context.get_time() >= plan.end_time() and end_frame.IsNearlyEqualTo(
-                    current_rt, 0.0001
+                    current_rt, self.tolerance
                 ):
                     state.get_mutable_abstract_state(int(self.state)).set_value(
                         RoutineState.DONE

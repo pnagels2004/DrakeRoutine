@@ -47,6 +47,7 @@ CartesianRoutine(routine, a_max, w_max, meshcat, name="path", moving_reference=F
 | `meshcat`          | `Meshcat` instance used to draw the planned path |
 | `name`             | name of the path in Meshcat (`routine/<name>`) |
 | `moving_reference` | if `True`, the reference frame is re-read every step instead of being frozen at planning time |
+| `tolerance`        | how close (max element error of the pose matrix) the measured pose must be to the final pose for `done` (default `1e-4`) |
 
 ### Ports
 
@@ -96,6 +97,20 @@ routine_sys = builder.AddSystem(
 from cartesian_routine import ZonePath
 traj = ZonePath([Target(start_pose), *routine], a_max=1.0, w_max=1.0).to_piecewise_pose()
 ```
+
+## Examples
+
+Both use a KUKA iiwa from `drake_models`, controlled by differential IK and an
+inverse dynamics controller (see `examples/common.py`). Run them from the repo
+root and open the Meshcat URL that is printed; add `--fast` to skip real-time
+pacing (the run is recorded, so you can replay it in Meshcat afterwards).
+
+- `python examples/single_iiwa.py`: one arm following a routine in world
+  frame (fine points, fly-by corners, waits, different speeds).
+- `python examples/relative_iiwa.py`: arm A follows a small routine in world
+  frame; arm B's routine is expressed in A's tool frame
+  (`reference_rt` = A's tool pose, `moving_reference=True`), so B traces a
+  square around A's tool while A keeps moving.
 
 ## Requirements
 
