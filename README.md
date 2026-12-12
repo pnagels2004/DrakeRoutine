@@ -1,0 +1,104 @@
+# DrakeRoutine
+
+A [Drake](https://drake.mit.edu) `LeafSystem` that turns a list of Cartesian
+targets into a tool path, in the style of an industrial robot controller
+(similar to ABB `MoveL` with speed and zone data).
+
+## Concepts
+
+Each `Target` has a pose, a TCP speed and a zone radius:
+
+| Field   | Meaning |
+|---------|---------|
+| `pose`  | `RigidTransform` of the tool |
+| `speed` | TCP speed [m/s] used while moving *to* this target (default `0.25`) |
+| `zone`  | Blend radius [m]. `0` = fine point (the robot stops exactly at the pose); `r > 0` = fly-by (the corner is rounded from `r` before to `r` after the pose, without stopping) |
+
+A `Wait(duration)` item makes the robot stop at the preceding target (even if
+it has a zone) and hold still for `duration` seconds.
+
+Zones are automatically reduced to at most half of each neighbouring segment.
+
+## How the path is built
+
+1. **Geometry**: straight lines between targets. Inside each zone the corner is
+   replaced by a quadratic Bézier curve, tangent to both lines. Orientation is
+   slerped with a smoothstep so the angular velocity ramps instead of jumping.
+2. **Speed profile** along the arc length, limited by:
+   - the programmed speed of the target being approached,
+   - centripetal acceleration in corners (`v <= sqrt(a_max * radius)`),
+   - the tool's angular speed (`w_max`),
+   - linear acceleration (forward/backward pass, trapezoidal profile),
+
+   with stops at fine points, before waits and at the end.
+3. **Time sampling** into a Drake `PiecewisePose`.
+
+## The `CartesianRoutine` system
+
+```python
+CartesianRoutine(routine, a_max, w_max, meshcat, name="path", moving_reference=False)
+```
+
+| Argument           | Meaning |
+|--------------------|---------|
+| `routine`          | list of `Target` and `Wait` items |
+| `a_max`            | max linear and centripetal acceleration [m/s²] |
+| `w_max`            | max angular speed of the tool [rad/s] |
+| `meshcat`          | `Meshcat` instance used to draw the planned path |
+| `name`             | name of the path in Meshcat (`routine/<name>`) |
+| `moving_reference` | if `True`, the reference frame is re-read every step instead of being frozen at planning time |
+
+### Ports
+
+| Port           | Direction | Type            | Description |
+|----------------|-----------|-----------------|-------------|
+| `start`        | input     | `bool`          | Rising to `True` starts the routine; going back to `False` resets it to idle |
+| `current_rt`   | input     | `RigidTransform`| Current tool pose; used as the start of the path and to detect arrival |
+| `reference_rt` | input     | `RigidTransform`| Optional frame the targets are expressed in (identity if unconnected): the commanded pose is `X_W_tool = X_W_ref @ target`. Frozen at planning time unless `moving_reference=True` |
+| `output_rt`    | output    | `RigidTransform`| Commanded tool pose |
+| `done`         | output    | `bool`          | `True` once the plan has finished and the tool reached the final pose |
+
+### State machine
+
+`IDLE` → (`start`) → `PLANNING` → `MOVING` → `DONE`
+
+The system updates every 4 ms. While not `MOVING`, `output_rt` passes through
+`current_rt`, so the robot holds its pose.
+
+## Example
+
+```python
+import numpy as np
+from pydrake.all import RigidTransform, RollPitchYaw, StartMeshcat
+from cartesian_routine import CartesianRoutine, Target, Wait
+
+meshcat = StartMeshcat()
+R = RollPitchYaw(np.pi, 0, 0)
+
+routine = [
+    Target(RigidTransform(R, [0.5, 0.0, 0.3]), speed=0.2, zone=0.0),   # fine point
+    Wait(1.0),
+    Target(RigidTransform(R, [0.5, 0.2, 0.3]), speed=0.3, zone=0.05),  # fly-by
+    Target(RigidTransform(R, [0.3, 0.2, 0.3]), speed=0.3, zone=0.05),
+    Target(RigidTransform(R, [0.3, 0.0, 0.3]), speed=0.1),
+]
+
+routine_sys = builder.AddSystem(
+    CartesianRoutine(routine, a_max=1.0, w_max=1.0, meshcat=meshcat, name="square")
+)
+# Connect current_rt (e.g. from forward kinematics), start (e.g. a ConstantValueSource
+# or a sequencer), and feed output_rt into your IK / Cartesian controller.
+```
+
+`ZonePath` can also be used on its own, without the `LeafSystem`:
+
+```python
+from cartesian_routine import ZonePath
+traj = ZonePath([Target(start_pose), *routine], a_max=1.0, w_max=1.0).to_piecewise_pose()
+```
+
+## Requirements
+
+- Python ≥ 3.10 (uses `match`)
+- [`drake`](https://pypi.org/project/drake/) (`pip install drake`)
+- `numpy`
