@@ -117,6 +117,12 @@ pacing (the run is recorded, so you can replay it in Meshcat afterwards).
 
   <img src="docs/relative_iiwa.png" alt="relative_iiwa example" width="600">
 
+## Disclaimer
+
+This project was written mostly with the help of AI. It is not affiliated with,
+endorsed by, or supported by the Drake project, MIT, the Toyota Research
+Institute, or KUKA. It is provided as is, and no support is guaranteed.
+
 ## Requirements
 
 - Python ≥ 3.10 (uses `match`)
