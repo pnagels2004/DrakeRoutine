@@ -336,11 +336,17 @@ class CartesianRoutine(LeafSystem):
         )
 
         self.output_rt = self.DeclareAbstractOutputPort(
-            "output_rt", lambda: Value(RigidTransform()), self.OutputRt
+            "output_rt",
+            lambda: Value(RigidTransform()),
+            self.OutputRt,
+            prerequisites_of_calc={self.all_state_ticket()},
         )
 
-        self.done = self.DeclareAbstractOutputPort(
-            "done", lambda: Value(False), self.Done
+        self.path_done = self.DeclareAbstractOutputPort(
+            "path_done",
+            lambda: Value(False),
+            self.Done,
+            prerequisites_of_calc={self.all_state_ticket()},
         )
 
         # Placeholder; the real plan is built from the current pose when started
