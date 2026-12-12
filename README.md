@@ -4,6 +4,12 @@ A [Drake](https://drake.mit.edu) `LeafSystem` that turns a list of Cartesian
 targets into a tool path, in the style of an industrial robot controller
 (similar to ABB `MoveL` with speed and zone data).
 
+## Disclaimer
+
+This project was written mostly with the help of AI. It is not affiliated with,
+endorsed by, or supported by the Drake project, MIT, the Toyota Research
+Institute, or KUKA. It is provided as is, and no support is guaranteed.
+
 ## Concepts
 
 Each `Target` has a pose, a TCP speed and a zone radius:
@@ -13,6 +19,8 @@ Each `Target` has a pose, a TCP speed and a zone radius:
 | `pose`  | `RigidTransform` of the tool |
 | `speed` | TCP speed [m/s] used while moving *to* this target (default `0.25`) |
 | `zone`  | Blend radius [m]. `0` = fine point (the robot stops exactly at the pose); `r > 0` = fly-by (the corner is rounded from `r` before to `r` after the pose, without stopping) |
+
+<img src="docs/target.svg" alt="Fine point vs. fly-by zone" width="560">
 
 A `Wait(duration)` item makes the robot stop at the preceding target (even if
 it has a zone) and hold still for `duration` seconds.
@@ -115,13 +123,7 @@ pacing (the run is recorded, so you can replay it in Meshcat afterwards).
   (`reference_rt` = A's tool pose, `moving_reference=True`), so B traces a
   square around A's tool while A keeps moving.
 
-  <img src="docs/relative_iiwa.png" alt="relative_iiwa example" width="600">
-
-## Disclaimer
-
-This project was written mostly with the help of AI. It is not affiliated with,
-endorsed by, or supported by the Drake project, MIT, the Toyota Research
-Institute, or KUKA. It is provided as is, and no support is guaranteed.
+  <img src="docs/relative_iiwa.gif" alt="relative_iiwa example" width="560">
 
 ## Requirements
 
