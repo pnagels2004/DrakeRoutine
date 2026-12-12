@@ -107,10 +107,15 @@ pacing (the run is recorded, so you can replay it in Meshcat afterwards).
 
 - `python examples/single_iiwa.py`: one arm following a routine in world
   frame (fine points, fly-by corners, waits, different speeds).
+
+  <img src="docs/single_iiwa.png" alt="single_iiwa example" width="400">
+
 - `python examples/relative_iiwa.py`: arm A follows a small routine in world
   frame; arm B's routine is expressed in A's tool frame
   (`reference_rt` = A's tool pose, `moving_reference=True`), so B traces a
   square around A's tool while A keeps moving.
+
+  <img src="docs/relative_iiwa.png" alt="relative_iiwa example" width="600">
 
 ## Requirements
 
