@@ -231,9 +231,9 @@ class ZonePath:
         w_max: [rad/s] max angular speed of the tool
         ds:    [m] arc-length resolution of the speed profile
         """
-        assert targets and isinstance(targets[0], Target), (
-            "first item must be the start Target"
-        )
+        assert targets and isinstance(
+            targets[0], Target
+        ), "first item must be the start Target"
         # Split into ("move", [targets]) and ("wait", seconds) pieces.
         # The last target before a Wait ends a motion, so the robot stops there.
         self.pieces = []
@@ -296,6 +296,33 @@ class RoutineState(Enum):
     PLANNING = 1
     MOVING = 2
     DONE = 3
+    STOPPING = 4
+
+
+def _stop_trajectory(plan, t0, a_max, dt=0.004):
+    """Stop along `plan` from time t0: same path, tool speed falling at a_max.
+
+    Time-scales the plan: the plan time tau advances at rate sigma <= 1, chosen
+    so the tool speed drops by a_max*dt every step until it reaches zero.
+    """
+    v = np.linalg.norm(plan.GetVelocity(t0)[3:])
+    tau, times, poses = t0, [t0], [plan.GetPose(t0)]
+    while v > 0.0 and tau < plan.end_time():
+        v = max(v - a_max * dt, 0.0)
+        v_plan = np.linalg.norm(plan.GetVelocity(tau)[3:])
+        if v_plan < 1e-9:  # the plan itself is at rest here
+            break
+        tau = min(tau + min(1.0, v / v_plan) * dt, plan.end_time())
+        times.append(times[-1] + dt)
+        poses.append(plan.GetPose(tau))
+    if len(times) < 2:  # already standing still
+        times, poses = [t0, t0 + dt], [poses[0]] * 2
+    return PiecewisePose.MakeCubicLinearWithEndLinearVelocity(
+        times,
+        poses,
+        plan.GetVelocity(t0)[3:] if len(poses) > 2 else np.zeros(3),
+        np.zeros(3),
+    )
 
 
 class CartesianRoutine(LeafSystem):
@@ -304,6 +331,11 @@ class CartesianRoutine(LeafSystem):
     This path can be in world frame, or relative to a frame which is held constant
     internally after the planning step. Or when moving reference is true, the
     relative frame is updated every step
+
+    Setting the `stop` input high while moving makes the tool slow down along
+    its path at a_max; `done` goes high once it stands still. With `start` and
+    `stop` both high before moving, it goes to done without moving. Releasing
+    `stop` does not resume: set `start` low and high again to rerun.
     """
 
     def __init__(
@@ -334,6 +366,8 @@ class CartesianRoutine(LeafSystem):
         self.reference_rt = self.DeclareAbstractInputPort(
             "reference_rt", Value(RigidTransform())
         )
+
+        self.stop = self.DeclareAbstractInputPort("stop", Value(False))
 
         self.output_rt = self.DeclareAbstractOutputPort(
             "output_rt",
@@ -379,7 +413,7 @@ class CartesianRoutine(LeafSystem):
 
         # While moving, and after finishing (hold the final pose instead of
         # chasing the measured pose, which would drift)
-        if state in (RoutineState.MOVING, RoutineState.DONE):
+        if state in (RoutineState.MOVING, RoutineState.STOPPING, RoutineState.DONE):
             context_t = context.get_time()
             planned_rt = plan.GetPose(context_t)
             rt = self._reference(context) @ planned_rt
@@ -435,15 +469,37 @@ class CartesianRoutine(LeafSystem):
                     )
                 meshcat.SetTransform(frame, traj.GetPose(t))
 
+    def _arrived(self, context, plan, current_rt):
+        """Plan finished and the measured pose is at its end pose."""
+        # Plan times are absolute, so compare against its end time directly
+        end_frame = self._reference(context) @ plan.GetPose(plan.end_time())
+        return context.get_time() >= plan.end_time() and end_frame.IsNearlyEqualTo(
+            current_rt, self.tolerance
+        )
+
     def Update(self, context, state):
         start = self.start.Eval(context) if self.start.HasValue(context) else False
+        stop = self.stop.Eval(context) if self.stop.HasValue(context) else False
         mode = context.get_abstract_state(int(self.state)).get_value()
         current_rt = self.current_rt.Eval(context)
         plan = context.get_abstract_state(int(self.plan)).get_value().obj
 
         match mode:
             case RoutineState.IDLE:
-                if start:
+                if start and stop:
+                    # Stopped before moving: hold the current pose and report done
+                    X_W_ref = self._live_reference(context)
+                    state.get_mutable_abstract_state(int(self.offset_state)).set_value(
+                        X_W_ref
+                    )
+                    hold = ZonePath([Target(X_W_ref.inverse() @ current_rt)])
+                    state.get_mutable_abstract_state(int(self.plan)).set_value(
+                        _Shared(hold.to_piecewise_pose(context.get_time()))
+                    )
+                    state.get_mutable_abstract_state(int(self.state)).set_value(
+                        RoutineState.DONE
+                    )
+                elif start:
                     state.get_mutable_abstract_state(int(self.state)).set_value(
                         RoutineState.PLANNING
                     )
@@ -470,12 +526,22 @@ class CartesianRoutine(LeafSystem):
                 )
 
             case RoutineState.MOVING:
-                # Plan times are absolute, so compare against its end time directly
-                end_frame = self._reference(context) @ plan.GetPose(plan.end_time())
+                if stop:
+                    # Decelerate along the current path, then report done
+                    stop_traj = _stop_trajectory(plan, context.get_time(), self.a_max)
+                    state.get_mutable_abstract_state(int(self.plan)).set_value(
+                        _Shared(stop_traj)
+                    )
+                    state.get_mutable_abstract_state(int(self.state)).set_value(
+                        RoutineState.STOPPING
+                    )
+                elif self._arrived(context, plan, current_rt):
+                    state.get_mutable_abstract_state(int(self.state)).set_value(
+                        RoutineState.DONE
+                    )
 
-                if context.get_time() >= plan.end_time() and end_frame.IsNearlyEqualTo(
-                    current_rt, self.tolerance
-                ):
+            case RoutineState.STOPPING:
+                if self._arrived(context, plan, current_rt):
                     state.get_mutable_abstract_state(int(self.state)).set_value(
                         RoutineState.DONE
                     )

@@ -138,7 +138,7 @@ def main(fast=False, timeout=40.0):
         t += 0.1
         simulator.AdvanceTo(t)
         for name, r in routines.items():
-            if name not in done_at and r.GetOutputPort("done").Eval(r.GetMyContextFromRoot(root)):
+            if name not in done_at and r.GetOutputPort("path_done").Eval(r.GetMyContextFromRoot(root)):
                 done_at[name] = t
                 print(f"Routine {name} done at t = {t:.1f} s")
 

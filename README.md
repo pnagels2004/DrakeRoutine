@@ -57,24 +57,28 @@ CartesianRoutine(routine, a_max, w_max, meshcat, name="path", moving_reference=F
 | `meshcat`          | `Meshcat` instance used to draw the planned path |
 | `name`             | name of the path in Meshcat (`routine/<name>`) |
 | `moving_reference` | if `True`, the reference frame is re-read every step instead of being frozen at planning time |
-| `tolerance`        | how close (max element error of the pose matrix) the measured pose must be to the final pose for `done` (default `1e-4`) |
+| `tolerance`        | how close (max element error of the pose matrix) the measured pose must be to the final pose for `path_done` (default `1e-4`) |
 
 ### Ports
 
 | Port           | Direction | Type            | Description |
 |----------------|-----------|-----------------|-------------|
 | `start`        | input     | `bool`          | Rising to `True` starts the routine; going back to `False` resets it to idle |
+| `stop`         | input     | `bool`          | Optional. While moving, `True` makes the tool slow down along its path at `a_max`; `path_done` goes high once it stands still. High together with `start` before moving: done without moving. Releasing it does not resume |
 | `current_rt`   | input     | `RigidTransform`| Current tool pose; used as the start of the path and to detect arrival |
 | `reference_rt` | input     | `RigidTransform`| Optional frame the targets are expressed in (identity if unconnected): the commanded pose is `X_W_tool = X_W_ref @ target`. Frozen at planning time unless `moving_reference=True` |
 | `output_rt`    | output    | `RigidTransform`| Commanded tool pose |
-| `done`         | output    | `bool`          | `True` once the plan has finished and the tool reached the final pose |
+| `path_done`    | output    | `bool`          | `True` once the plan (or the stop) has finished and the tool reached the final pose |
 
 ### State machine
 
 `IDLE` → (`start`) → `PLANNING` → `MOVING` → `DONE`
 
-The system updates every 4 ms. While not `MOVING`, `output_rt` passes through
-`current_rt`, so the robot holds its pose.
+`MOVING` → (`stop`) → `STOPPING` → `DONE`
+
+The system updates every 4 ms. In `IDLE` and `PLANNING`, `output_rt` passes
+through `current_rt`, so the robot holds its pose; from `MOVING` on it follows
+the plan (or the stop trajectory), and in `DONE` it holds the final pose.
 
 ## Example
 

@@ -75,7 +75,7 @@ def main(fast=False, timeout=30.0):
     simulator.set_target_realtime_rate(0.0 if fast else 1.0)
     visualizer.StartRecording()
 
-    done = routine.GetOutputPort("done")
+    done = routine.GetOutputPort("path_done")
     routine_ctx = routine.GetMyContextFromRoot(simulator.get_context())
     t = 0.0
     while t < timeout and not done.Eval(routine_ctx):
