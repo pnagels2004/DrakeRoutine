@@ -10,6 +10,20 @@ This project was written mostly with the help of AI. It is not affiliated with,
 endorsed by, or supported by the Drake project, MIT, the Toyota Research
 Institute, or KUKA. It is provided as is, and no support is guaranteed.
 
+It has only been tested on Fedora Linux. Other distributions, macOS and Windows
+may or may not work.
+
+## Installation
+
+```bash
+git clone https://github.com/pnagels2004/DrakeRoutine.git
+pip install drake numpy
+```
+
+There is no package to install: everything is in the single file
+`cartesian_routine.py`. Copy it into your project, or add this repository's
+folder to `PYTHONPATH`.
+
 ## Concepts
 
 Each `Target` has a pose, a TCP speed, a zone radius and optionally its own acceleration and deceleration:
@@ -46,7 +60,7 @@ Zones are automatically reduced to at most half of each neighbouring segment.
 ## The `CartesianRoutine` system
 
 ```python
-CartesianRoutine(routine, a_max, w_max, meshcat, name="path", moving_reference=False)
+CartesianRoutine(routine, a_max, w_max, meshcat, name="path", moving_reference=False, tolerance=1e-4)
 ```
 
 | Argument           | Meaning |
@@ -54,7 +68,7 @@ CartesianRoutine(routine, a_max, w_max, meshcat, name="path", moving_reference=F
 | `routine`          | list of `Target` and `Wait` items |
 | `a_max`            | max linear and centripetal acceleration [m/s²] |
 | `w_max`            | max angular speed of the tool [rad/s] |
-| `meshcat`          | `Meshcat` instance used to draw the planned path |
+| `meshcat`          | `Meshcat` instance used to draw the planned path (required) |
 | `name`             | name of the path in Meshcat (`routine/<name>`) |
 | `moving_reference` | if `True`, the reference frame is re-read every step instead of being frozen at planning time |
 | `tolerance`        | how close (max element error of the pose matrix) the measured pose must be to the final pose for `path_done` (default `1e-4`) |
@@ -84,9 +98,13 @@ the plan (or the stop trajectory), and in `DONE` it holds the final pose.
 
 ```python
 import numpy as np
-from pydrake.all import RigidTransform, RollPitchYaw, StartMeshcat
+from pydrake.all import (
+    AbstractValue, ConstantValueSource, DiagramBuilder, RigidTransform,
+    RollPitchYaw, StartMeshcat,
+)
 from cartesian_routine import CartesianRoutine, Target, Wait
 
+builder = DiagramBuilder()
 meshcat = StartMeshcat()
 R = RollPitchYaw(np.pi, 0, 0)
 
@@ -101,16 +119,37 @@ routine = [
 routine_sys = builder.AddSystem(
     CartesianRoutine(routine, a_max=1.0, w_max=1.0, meshcat=meshcat, name="square")
 )
-# Connect current_rt (e.g. from forward kinematics), start (e.g. a ConstantValueSource
-# or a sequencer), and feed output_rt into your IK / Cartesian controller.
+
+# start: here always True, so the routine starts right away (use a sequencer or
+# a state machine to start it later)
+start = builder.AddSystem(ConstantValueSource(AbstractValue.Make(True)))
+builder.Connect(start.get_output_port(), routine_sys.GetInputPort("start"))
+
+# current_rt: the measured tool pose, e.g. from forward kinematics
+builder.Connect(tool_pose_port, routine_sys.GetInputPort("current_rt"))
+
+# output_rt: the commanded tool pose, into your IK / Cartesian controller
+builder.Connect(routine_sys.GetOutputPort("output_rt"), controller_input_port)
+
+# reference_rt left unconnected: the targets are in world frame
 ```
+
+`tool_pose_port` and `controller_input_port` stand for ports of your own
+diagram; `examples/common.py` shows a complete setup for a KUKA iiwa.
 
 `ZonePath` can also be used on its own, without the `LeafSystem`:
 
 ```python
-from cartesian_routine import ZonePath
-traj = ZonePath([Target(start_pose), *routine], a_max=1.0, w_max=1.0).to_piecewise_pose()
+from cartesian_routine import Target, ZonePath
+
+start_pose = RigidTransform(R, [0.4, 0.0, 0.4])  # where the tool is now
+path = ZonePath([Target(start_pose), *routine], a_max=1.0, w_max=1.0)
+traj = path.to_piecewise_pose()  # a Drake PiecewisePose
+print(f"{path.duration():.2f} s")
 ```
+
+The first item must be a `Target` with the start pose; its `speed` and `zone`
+are ignored. The other items are the routine, as for `CartesianRoutine`.
 
 ## Examples
 
@@ -118,6 +157,9 @@ Both use a KUKA iiwa from `drake_models`, controlled by differential IK and an
 inverse dynamics controller (see `examples/common.py`). Run them from the repo
 root and open the Meshcat URL that is printed; add `--fast` to skip real-time
 pacing (the run is recorded, so you can replay it in Meshcat afterwards).
+
+The iiwa model comes from `drake_models`, which Drake downloads the first time
+it is used, so the first run needs an internet connection.
 
 - `python examples/single_iiwa.py`: one arm following a routine in world
   frame (fine points, fly-by corners, waits, different speeds).
@@ -136,3 +178,12 @@ pacing (the run is recorded, so you can replay it in Meshcat afterwards).
 - Python ≥ 3.10 (uses `match`)
 - [`drake`](https://pypi.org/project/drake/) (`pip install drake`)
 - `numpy`
+
+There are no automated tests; the two examples are the way to check that
+everything works.
+
+## License
+
+DrakeRoutine is released under the [BSD 3-Clause License](LICENSE), the same
+license as Drake. Drake, `drake_models` (including the KUKA iiwa model) and the
+other dependencies keep their own licenses.

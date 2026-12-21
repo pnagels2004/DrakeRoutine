@@ -333,7 +333,7 @@ class CartesianRoutine(LeafSystem):
     relative frame is updated every step
 
     Setting the `stop` input high while moving makes the tool slow down along
-    its path at a_max; `done` goes high once it stands still. With `start` and
+    its path at a_max; `path_done` goes high once it stands still. With `start` and
     `stop` both high before moving, it goes to done without moving. Releasing
     `stop` does not resume: set `start` low and high again to rerun.
     """
